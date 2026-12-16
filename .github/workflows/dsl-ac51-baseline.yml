@@ -1,0 +1,88 @@
+name: DSL-AC51 GPL Baseline Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare diagnostics directory
+        run: mkdir -p "$GITHUB_WORKSPACE/out"
+      - name: Download original GPL archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download gpl-999 --repo "$GITHUB_REPOSITORY" --pattern GPL_DSL-AC51_1123999.zip --output "$RUNNER_TEMP/gpl.zip"
+          echo "11d3224138f3ae9f349fcc66b7933099ce608a2dedaa8cf69c26b60e5d02497f  $RUNNER_TEMP/gpl.zip" | sha256sum -c | tee out/source-check.txt
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison flex gawk dos2unix fakeroot libstdc++5 libstdc++5:i386 libc6:i386 libstdc++6:i386 zlib1g:i386 libncurses5:i386 libncurses-dev zlib1g-dev gettext libxml2-dev intltool sharutils unzip file bc rsync perl python3 autoconf automake libtool pkg-config
+      - name: Extract original SDK and toolchain
+        run: |
+          set -euo pipefail
+          unzip -p "$RUNNER_TEMP/gpl.zip" GPL_DSL-AC51_1123999.tgz > "$RUNNER_TEMP/gpl.tgz"
+          tar -xzf "$RUNNER_TEMP/gpl.tgz" -C "$GITHUB_WORKSPACE"
+          cd dsl-ac51_gpl
+          test -f Makefile
+          test -f Project/profile/RT/dsl-ac51/dsl-ac51_2_6_36.profile
+          test -f toolchain/mips-linux-uclibc.tgz
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/trendchip
+          cp toolchain/mips-linux-uclibc.tgz /opt/trendchip/
+          tar -xzf /opt/trendchip/mips-linux-uclibc.tgz -C /opt/trendchip
+      - name: Compiler and host preflight
+        run: |
+          set -euo pipefail
+          cc=/opt/trendchip/mips-linux-uclibc/usr/bin/mips-linux-uclibc-gcc
+          {
+            uname -a
+            df -h .
+            file -L "$cc"
+            "$cc" --version
+            printf 'int main(void){return 0;}\n' > "$RUNNER_TEMP/probe.c"
+            "$cc" -c "$RUNNER_TEMP/probe.c" -o "$RUNNER_TEMP/probe.o"
+            file "$RUNNER_TEMP/probe.o"
+            make --version
+          } 2>&1 | tee out/preflight.log
+      - name: Build original GPL source (no feature patches)
+        working-directory: dsl-ac51_gpl
+        run: |
+          set -euo pipefail
+          export PROFILE=dsl-ac51
+          # Legacy SDK targets share mutable directories, so start serially.
+          fakeroot -- make -j1 PROFILE=dsl-ac51 2>&1 | tee "$GITHUB_WORKSPACE/out/build.log"
+      - name: Collect unverified build output
+        if: success()
+        run: |
+          set -euo pipefail
+          src=dsl-ac51_gpl/Project/images/tclinux.bin
+          test -s "$src"
+          size=$(stat -c '%s' "$src")
+          echo "Generated image size: $size bytes" | tee out/image-check.txt
+          test "$size" -le 15335424
+          cp "$src" out/tclinux-UNVERIFIED.bin
+          (cd out; sha256sum tclinux-UNVERIFIED.bin > SHA256SUMS.txt)
+          printf '%s\n' 'GPL build output only. OEM signature, boot and device compatibility are not verified. Do not flash.' > out/READ-ME-FIRST.txt
+      - name: Upload logs and any build output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsl-ac51-baseline-${{ github.run_number }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
