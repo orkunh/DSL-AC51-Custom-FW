@@ -59,7 +59,21 @@ jobs:
             file "$RUNNER_TEMP/probe.o"
             make --version
           } 2>&1 | tee out/preflight.log
-      - name: Build original GPL source (no feature patches)
+      - name: Fix legacy ATM cross-compiler header selection
+        working-directory: dsl-ac51_gpl
+        run: |
+          set -euo pipefail
+          header=apps/public/linux-atm/lib/stdint.h
+          target=/opt/trendchip/mips-linux-uclibc/usr/include/stdint.h
+          test -s "$target"
+          grep -Fx '#include "/usr/include/stdint.h"' "$header"
+          sed -i "s|^#include \"/usr/include/stdint.h\"$|#include \"$target\"|" "$header"
+          grep -Fx "#include \"$target\"" "$header" | tee "$GITHUB_WORKSPACE/out/atm-header-fix.log"
+          cc=/opt/trendchip/mips-linux-uclibc/usr/bin/mips-linux-uclibc-gcc
+          printf '#include <stdint.h>\nuint32_t probe;\n' > "$RUNNER_TEMP/atm-probe.c"
+          "$cc" -I "$PWD/apps/public/linux-atm/lib" -c "$RUNNER_TEMP/atm-probe.c" -o "$RUNNER_TEMP/atm-probe.o"
+          file "$RUNNER_TEMP/atm-probe.o" | tee -a "$GITHUB_WORKSPACE/out/atm-header-fix.log"
+      - name: Build GPL source (host compatibility fix only)
         working-directory: dsl-ac51_gpl
         run: |
           set -euo pipefail
@@ -70,13 +84,19 @@ jobs:
         if: success()
         run: |
           set -euo pipefail
-          src=dsl-ac51_gpl/Project/images/tclinux.bin
-          test -s "$src"
-          size=$(stat -c '%s' "$src")
-          echo "Generated image size: $size bytes" | tee out/image-check.txt
-          test "$size" -le 15335424
-          cp "$src" out/tclinux-UNVERIFIED.bin
-          (cd out; sha256sum tclinux-UNVERIFIED.bin > SHA256SUMS.txt)
+          shopt -s nullglob
+          images=(dsl-ac51_gpl/Project/images/*.trx)
+          if (( ${#images[@]} == 0 )); then
+            images=(dsl-ac51_gpl/Project/images/tclinux.bin)
+          fi
+          for src in "${images[@]}"; do
+            test -s "$src"
+            size=$(stat -c '%s' "$src")
+            printf '%s: %s bytes\n' "$src" "$size" | tee -a out/image-check.txt
+            test "$size" -le 15335424
+            cp "$src" "out/UNVERIFIED-$(basename "$src")"
+          done
+          (cd out; sha256sum UNVERIFIED-* > SHA256SUMS.txt)
           printf '%s\n' 'GPL build output only. OEM signature, boot and device compatibility are not verified. Do not flash.' > out/READ-ME-FIRST.txt
       - name: Upload logs and any build output
         if: always()
